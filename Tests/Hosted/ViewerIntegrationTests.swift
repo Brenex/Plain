@@ -70,6 +70,39 @@ final class ViewerIntegrationTests: XCTestCase {
         return hash.finalize()
     }
 
+    func testPendingShareHandsOffTheSavedCopy() throws {
+        let previous = ShareInbox.pendingOpenID()
+        defer {
+            if let previous {
+                try? ShareInbox.notePendingOpen(previous)
+            } else {
+                ShareInbox.consumePendingOpen()
+            }
+        }
+        let id = UUID()
+        try ShareInbox.notePendingOpen(id)
+        XCTAssertEqual(ShareInbox.pendingOpenID(), id)
+        let url = try XCTUnwrap(ShareInbox.hostOpenURL(for: id))
+        XCTAssertEqual(ShareInbox.sharedFileID(from: url), id)
+        ShareInbox.consumePendingOpen()
+        XCTAssertNil(ShareInbox.pendingOpenID())
+    }
+
+    func testRecentFilesKeepsTheNewestInboxCopyFirst() {
+        let snapshot = RecentFiles.current()
+        defer { RecentFiles.replace(snapshot) }
+        RecentFiles.replace([])
+        let older = UUID()
+        let newer = UUID()
+        RecentFiles.rememberInbox(id: older, title: "older.log")
+        RecentFiles.rememberInbox(id: newer, title: "newer.log")
+        let entries = RecentFiles.current()
+        XCTAssertEqual(entries.map(\.title), ["newer.log", "older.log"])
+        XCTAssertEqual(entries.first?.inboxID, newer)
+        RecentFiles.removeInbox(newer)
+        XCTAssertEqual(RecentFiles.current().map(\.inboxID), [older])
+    }
+
     @MainActor
     private func table(in view: UIView) -> UITableView? {
         if let table = view as? UITableView { return table }

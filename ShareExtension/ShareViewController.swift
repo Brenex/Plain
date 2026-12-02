@@ -18,12 +18,12 @@ final class ShareViewController: UIViewController {
         preferredContentSize = CGSize(width: 400, height: 280)
 
         let title = UILabel()
-        title.text = "Save to Plain"
+        title.text = "Opening in Plain"
         title.font = .preferredFont(forTextStyle: .title2)
         title.adjustsFontForContentSizeCategory = true
         title.numberOfLines = 0
 
-        status.text = "Save a local copy. Open Plain to read it."
+        status.text = "Saving a copy…"
         status.font = .preferredFont(forTextStyle: .body)
         status.adjustsFontForContentSizeCategory = true
         status.numberOfLines = 0
@@ -32,6 +32,7 @@ final class ShareViewController: UIViewController {
         saveButton.configuration = .filled()
         saveButton.setTitle("Save File", for: .normal)
         saveButton.addTarget(self, action: #selector(save), for: .touchUpInside)
+        saveButton.isHidden = true
         cancelButton.configuration = .plain()
         cancelButton.setTitle("Cancel", for: .normal)
         cancelButton.addTarget(self, action: #selector(cancel), for: .touchUpInside)
@@ -47,8 +48,11 @@ final class ShareViewController: UIViewController {
             stack.trailingAnchor.constraint(equalTo: safeArea.trailingAnchor, constant: -24),
             stack.centerYAnchor.constraint(equalTo: safeArea.centerYAnchor)
         ])
-        saveButton.isEnabled = singleProvider != nil
-        if !saveButton.isEnabled { status.text = "Share one file at a time." }
+        if singleProvider == nil {
+            status.text = "Share one file at a time."
+        } else {
+            save()
+        }
     }
 
     private var singleProvider: NSItemProvider? {
@@ -144,7 +148,7 @@ final class ShareViewController: UIViewController {
         }
     }
 
-    private func finish(_ result: Result<Void, Error>, transfer: ShareInbox.Transfer) {
+    private func finish(_ result: Result<UUID, Error>, transfer: ShareInbox.Transfer) {
         guard self.transfer === transfer else { return }
         self.transfer = nil
         providerProgress = nil
@@ -154,16 +158,55 @@ final class ShareViewController: UIViewController {
             return
         }
         switch result {
-        case .success:
-            status.text = "File saved. Open Plain to read it."
+        case .success(let id):
+            try? ShareInbox.notePendingOpen(id)
+            status.text = "Opening Plain…"
             saveButton.isHidden = true
-            cancelButton.setTitle("Done", for: .normal)
             UIAccessibility.post(notification: .announcement, argument: status.text)
+            openContainingApp(for: id)
         case .failure(let error):
             status.text = ShareInbox.errorMessage(for: error)
+            saveButton.isHidden = false
             saveButton.isEnabled = true
             UIAccessibility.post(notification: .announcement, argument: status.text)
         }
+    }
+
+    private func openContainingApp(for id: UUID) {
+        guard let url = ShareInbox.hostOpenURL(for: id) else {
+            showManualOpen()
+            return
+        }
+        // Share extensions cannot open URLs through NSExtensionContext. The host
+        // UIApplication is still on the responder chain and can foreground Plain.
+        openThroughResponder(url)
+    }
+
+    private func openThroughResponder(_ url: URL) {
+        var responder: UIResponder? = self
+        while let current = responder {
+            if let application = current as? UIApplication {
+                application.open(url, options: [:]) { [weak self] opened in
+                    DispatchQueue.main.async {
+                        if opened {
+                            self?.extensionContext?.completeRequest(returningItems: nil)
+                        } else {
+                            self?.showManualOpen()
+                        }
+                    }
+                }
+                return
+            }
+            responder = current.next
+        }
+        showManualOpen()
+    }
+
+    private func showManualOpen() {
+        status.text = "File saved. Open Plain to read it."
+        cancelButton.isHidden = false
+        cancelButton.setTitle("Done", for: .normal)
+        UIAccessibility.post(notification: .announcement, argument: status.text)
     }
 
     @objc private func cancel() {

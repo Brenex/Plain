@@ -117,9 +117,44 @@ enum ShareInbox {
         } catch CocoaError.fileNoSuchFile {
             // Another app window may already have removed this item.
         }
+        if pendingOpenID() == item.id { consumePendingOpen() }
     }
 
-    static func enqueue(file source: URL, suggestedName: String?, transfer: Transfer) throws {
+    /// The containing app registers this scheme and opens the shared copy.
+    static func hostOpenURL(for id: UUID) -> URL? {
+        var components = URLComponents()
+        components.scheme = "plainviewer"
+        components.host = "shared"
+        components.path = "/\(id.uuidString)"
+        return components.url
+    }
+
+    static func sharedFileID(from url: URL) -> UUID? {
+        guard url.scheme?.lowercased() == "plainviewer", url.host?.lowercased() == "shared" else { return nil }
+        return UUID(uuidString: url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")))
+    }
+
+    static func notePendingOpen(_ id: UUID) throws {
+        let marker = try inboxDirectory().appendingPathComponent(".pending-open", isDirectory: false)
+        try Data(id.uuidString.utf8).write(to: marker, options: .atomic)
+    }
+
+    static func pendingOpenID() -> UUID? {
+        guard let root = try? inboxDirectory() else { return nil }
+        let marker = root.appendingPathComponent(".pending-open", isDirectory: false)
+        guard let data = try? Data(contentsOf: marker),
+              let raw = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let id = UUID(uuidString: raw) else { return nil }
+        return id
+    }
+
+    static func consumePendingOpen() {
+        guard let root = try? inboxDirectory() else { return }
+        try? FileManager.default.removeItem(at: root.appendingPathComponent(".pending-open", isDirectory: false))
+    }
+
+    @discardableResult
+    static func enqueue(file source: URL, suggestedName: String?, transfer: Transfer) throws -> UUID {
         guard source.isFileURL else { throw ImportError.unsupportedFile }
         let name = safeName(suggestedName, fallback: source.lastPathComponent)
         let suffix = URL(fileURLWithPath: name).pathExtension.lowercased()
@@ -132,9 +167,9 @@ enum ShareInbox {
         defer { close(stagingLock) }
         guard flock(stagingLock, LOCK_SH) == 0 else { throw posixFailure() }
 
-        let id = UUID().uuidString
-        let temporary = root.appendingPathComponent(".\(id)", isDirectory: true)
-        let committed = root.appendingPathComponent(id, isDirectory: true)
+        let id = UUID()
+        let temporary = root.appendingPathComponent(".\(id.uuidString)", isDirectory: true)
+        let committed = root.appendingPathComponent(id.uuidString, isDirectory: true)
         let manager = FileManager.default
         try manager.createDirectory(at: temporary, withIntermediateDirectories: false)
         defer { try? manager.removeItem(at: temporary) }
@@ -152,6 +187,7 @@ enum ShareInbox {
         guard let copyResult else { throw ImportError.unsupportedFile }
         try copyResult.get()
         try transfer.commit { try manager.moveItem(at: temporary, to: committed) }
+        return id
     }
 
     private static func inboxDirectory() throws -> URL {

@@ -16,6 +16,7 @@ private struct OpenDocument {
     let id = UUID()
     let title: String
     let file: TextFile
+    let inboxID: UUID?
 }
 
 private struct Failure: Identifiable {
@@ -32,6 +33,9 @@ private struct LibraryView: View {
     @State private var choosing = false
     @State private var inbox: [ShareInbox.Item] = []
     @State private var inboxRevision = 0
+    @State private var recents: [RecentFiles.Entry] = RecentFiles.current()
+    @State private var pendingShareID: UUID?
+    @State private var openingInboxID: UUID?
     @State private var failure: Failure?
     @State private var deletion: ShareInbox.Item?
     private let logger = OSLog(subsystem: "com.danielleiva.plain", category: .pointsOfInterest)
@@ -45,7 +49,7 @@ private struct LibraryView: View {
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .topBarLeading) {
-                            Button("Close", systemImage: "chevron.backward") { close() }
+                            Button("Close", systemImage: "chevron.backward") { dismissViewer() }
                         }
                     }
             } else {
@@ -56,12 +60,38 @@ private struct LibraryView: View {
                         }
                         .accessibilityIdentifier("openFiles")
                     }
+                    Section("Recent") {
+                        if recents.isEmpty {
+                            Text("Files you open appear here.").foregroundStyle(.secondary)
+                        }
+                        ForEach(recents) { item in
+                            Button { openRecent(item) } label: {
+                                Label {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(item.title)
+                                        Text(item.openedAt, format: .dateTime.month().day().hour().minute())
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                } icon: {
+                                    Image(systemName: "clock")
+                                }
+                            }
+                            .accessibilityIdentifier("recentFile")
+                            .swipeActions {
+                                Button("Remove", role: .destructive) {
+                                    RecentFiles.remove(id: item.id)
+                                    recents = RecentFiles.current()
+                                }
+                            }
+                        }
+                    }
                     Section("Shared files") {
                         if inbox.isEmpty {
                             Text("Files you share to Plain appear here.").foregroundStyle(.secondary)
                         }
                         ForEach(inbox, id: \.id) { item in
-                            Button { open(item.url) } label: {
+                            Button { open(item.url, inboxID: item.id) } label: {
                                 Label(item.url.lastPathComponent, systemImage: "doc.text")
                             }
                             .swipeActions {
@@ -84,7 +114,13 @@ private struct LibraryView: View {
             if opening != nil {
                 VStack(spacing: 12) {
                     ProgressView("Opening file…")
-                    Button("Cancel") { close() }
+                    Button("Cancel") {
+                        if let openingInboxID {
+                            if pendingShareID == openingInboxID { pendingShareID = nil }
+                            if ShareInbox.pendingOpenID() == openingInboxID { ShareInbox.consumePendingOpen() }
+                        }
+                        close()
+                    }
                 }
                 .padding(24)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
@@ -100,6 +136,11 @@ private struct LibraryView: View {
             }
         }
         .onOpenURL { url in
+            if let id = ShareInbox.sharedFileID(from: url) {
+                pendingShareID = id
+                inboxRevision &+= 1
+                return
+            }
             guard url.isFileURL else { return }
             open(url)
         }
@@ -107,7 +148,7 @@ private struct LibraryView: View {
             do {
                 let items = try await Task.detached(priority: .utility) { try ShareInbox.pending() }.value
                 try Task.checkCancellation()
-                inbox = items
+                applyInbox(items)
             } catch is CancellationError {
             } catch {
                 if !Task.isCancelled { failure = Failure(message: error.localizedDescription) }
@@ -129,6 +170,8 @@ private struct LibraryView: View {
                 Task {
                     do {
                         try await Task.detached(priority: .utility) { try ShareInbox.remove(item) }.value
+                        RecentFiles.removeInbox(item.id)
+                        recents = RecentFiles.current()
                         inboxRevision &+= 1
                     } catch { failure = Failure(message: error.localizedDescription) }
                 }
@@ -136,17 +179,27 @@ private struct LibraryView: View {
         }
     }
 
-    private func open(_ url: URL) {
+    private func open(_ url: URL, inboxID: UUID? = nil) {
+        if let inboxID, openingInboxID == inboxID, opening != nil { return }
         close()
         let request = UUID()
         opening = request
+        openingInboxID = inboxID
+        let title = url.lastPathComponent
+        let bookmark = inboxID == nil ? securityScopedBookmark(for: url) : nil
         os_signpost(.event, log: logger, name: "OpenRequested")
         openTask = Task {
             do {
                 let file = try await TextFile.open(url: url, validateFileType: true)
                 try Task.checkCancellation()
                 guard opening == request else { return }
-                document = OpenDocument(title: url.lastPathComponent, file: file)
+                document = OpenDocument(title: title, file: file, inboxID: inboxID)
+                if let inboxID {
+                    RecentFiles.rememberInbox(id: inboxID, title: title)
+                } else if let bookmark {
+                    RecentFiles.rememberFile(path: url.path, title: title, bookmark: bookmark)
+                }
+                recents = RecentFiles.current()
             } catch is CancellationError {
             } catch {
                 if opening == request { failure = Failure(message: error.localizedDescription) }
@@ -154,14 +207,66 @@ private struct LibraryView: View {
             if opening == request {
                 opening = nil
                 openTask = nil
+                openingInboxID = nil
             }
         }
+    }
+
+    private func openRecent(_ entry: RecentFiles.Entry) {
+        Task {
+            do {
+                let url = try await Task.detached(priority: .utility) {
+                    try RecentFiles.resolve(entry)
+                }.value
+                open(url, inboxID: entry.inboxID)
+            } catch {
+                RecentFiles.remove(id: entry.id)
+                recents = RecentFiles.current()
+                failure = Failure(message: "That recent file is no longer available.")
+            }
+        }
+    }
+
+    private func applyInbox(_ items: [ShareInbox.Item]) {
+        inbox = items
+        let visible = RecentFiles.current().filter { entry in
+            guard let id = entry.inboxID else { return true }
+            return items.contains { $0.id == id }
+        }
+        if visible != RecentFiles.current() { RecentFiles.replace(visible) }
+        recents = visible
+        considerPendingShare(in: items)
+    }
+
+    private func considerPendingShare(in items: [ShareInbox.Item]) {
+        let id = pendingShareID ?? ShareInbox.pendingOpenID()
+        guard let id, let item = items.first(where: { $0.id == id }) else { return }
+        if document?.inboxID == id || openingInboxID == id {
+            ShareInbox.consumePendingOpen()
+            pendingShareID = nil
+            return
+        }
+        ShareInbox.consumePendingOpen()
+        pendingShareID = nil
+        open(item.url, inboxID: item.id)
+    }
+
+    private func securityScopedBookmark(for url: URL) -> Data? {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        return try? url.bookmarkData(options: .minimalBookmark)
+    }
+
+    private func dismissViewer() {
+        close()
+        considerPendingShare(in: inbox)
     }
 
     private func close() {
         openTask?.cancel()
         openTask = nil
         opening = nil
+        openingInboxID = nil
         document = nil
     }
 }
@@ -180,7 +285,7 @@ private struct PrivacyView: View {
                 Text("When you open a file from Files, its provider controls storage and may download a copy to your device. Closing the viewer releases Plain’s access for that session.")
             }
             Section("Shared copies and preferences") {
-                Text("Sharing a file to Plain saves a local copy. Swipe left on the copy in Shared files and choose Delete to remove it. Display preferences stay on this device.")
+                Text("Sharing a file to Plain saves a local copy and opens it. Swipe left on the copy in Shared files and choose Delete to remove it. Recently opened files and display preferences stay on this device.")
             }
             if let publishedPolicy {
                 Link("Published privacy policy", destination: publishedPolicy)

@@ -16,6 +16,7 @@
 		511610E2E03D44263CE49A73 /* Tests/PlainCoreTests/TextFileTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C1970AFE758B5A67F81262F /* Tests/PlainCoreTests/TextFileTests.swift */; };
 		5A711459D3FA1F523FA68319 /* Platform/PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 558DFFB8B5778DCBBF096F80 /* Platform/PrivacyInfo.xcprivacy */; };
 		6C82BF4C83AE581DA2C21815 /* App/PlainApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = D92422C1533A341DE7985484 /* App/PlainApp.swift */; };
+		B82D5F3C8E1A4B7F9C2D4E61 /* Platform/RecentFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = A91C4E2B7D0F4A6E8B1C3D50 /* Platform/RecentFiles.swift */; };
 		7089F94AED7327DBEEAC983A /* PlainCore in Frameworks */ = {isa = PBXBuildFile; productRef = B9499380D0C25D9314A1860E /* PlainCore */; };
 		7F6EA3DCE7F0C54CB46A8A80 /* ShareExtension/PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 7116D0EDA605E384910A1CAA /* ShareExtension/PrivacyInfo.xcprivacy */; };
 		81C525DDCA1758E06D05A1A3 /* ShareExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = F8AE1C4649BC889843EC66FB /* ShareExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -69,6 +70,7 @@
 		7116D0EDA605E384910A1CAA /* ShareExtension/PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = ShareExtension/PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		8983799DAAEA091B150DC3EE /* Platform/Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Platform/Info.plist; sourceTree = "<group>"; };
 		A5CA2E45DAAD9CA2D135B860 /* UI/LineViewport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UI/LineViewport.swift; sourceTree = "<group>"; };
+		A91C4E2B7D0F4A6E8B1C3D50 /* Platform/RecentFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Platform/RecentFiles.swift; sourceTree = "<group>"; };
 		B01C18AFE146A616A9FA9E9C /* Platform/ShareInbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Platform/ShareInbox.swift; sourceTree = "<group>"; };
 		C71505C62D9FAEEA7F81E609 /* Platform/Plain.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Platform/Plain.entitlements; sourceTree = "<group>"; };
 		D92422C1533A341DE7985484 /* App/PlainApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/PlainApp.swift; sourceTree = "<group>"; };
@@ -112,6 +114,7 @@
 				D92422C1533A341DE7985484 /* App/PlainApp.swift */,
 				FF88DF98D1C3559B173E2268 /* PerformanceTests/PlainPerformanceTests.swift */,
 				B01C18AFE146A616A9FA9E9C /* Platform/ShareInbox.swift */,
+				A91C4E2B7D0F4A6E8B1C3D50 /* Platform/RecentFiles.swift */,
 				03A35BEC14B8F3DB64D5C8E9 /* ShareExtension/ShareViewController.swift */,
 				DFF2E692381122AAFF789F32 /* Tests/Hosted/ViewerIntegrationTests.swift */,
 				35085D02E846D1625B3FA463 /* Tests/PlainCoreTests/ReaderBoundaryTests.swift */,
@@ -284,6 +287,7 @@
 				033A1E54400A9DA30B4255D2 /* UI/PlainViewer.swift in Sources */,
 				B62977E83C5C1441D465499C /* UI/TextHighlight.swift in Sources */,
 				92C6A4970F80FE966D3845D1 /* Platform/ShareInbox.swift in Sources */,
+				B82D5F3C8E1A4B7F9C2D4E61 /* Platform/RecentFiles.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

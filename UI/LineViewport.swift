@@ -10,9 +10,11 @@ struct LineViewport: UIViewControllerRepresentable {
     let followsTail: Bool
     let tailClipsBeginning: Bool
     let wraps: Bool
+    let textPointSize: CGFloat
     let highlights: [Int: [TextHighlight]]
     let onEdge: (Int, Int, Bool) -> Void
     let onContinuation: (TextRow) -> Void
+    let onTextPointSize: (CGFloat) -> Void
 
     func makeUIViewController(context: Context) -> LineTableController {
         LineTableController()
@@ -34,6 +36,7 @@ final class LineTableController: UITableViewController, UIGestureRecognizerDeleg
     private let signposter = OSSignposter(subsystem: "Plain", category: "Viewer")
     private var measuredHeights: [Int: CGFloat] = [:]
     private var measuredWidth: CGFloat = 0
+    private var pinchStart: CGFloat = 15
     private let measuringLabel = UILabel()
 
     override func viewDidLoad() {
@@ -46,6 +49,8 @@ final class LineTableController: UITableViewController, UIGestureRecognizerDeleg
         tableView.accessibilityLabel = "File contents"
         tableView.accessibilityIdentifier = "lineViewport"
 
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinchText(_:)))
+        tableView.addGestureRecognizer(pinch)
         let horizontalPan = UIPanGestureRecognizer(target: self, action: #selector(panHorizontally(_:)))
         horizontalPan.delegate = self
         tableView.addGestureRecognizer(horizontalPan)
@@ -67,11 +72,16 @@ final class LineTableController: UITableViewController, UIGestureRecognizerDeleg
         loadViewIfNeeded()
         let previous = state
         let rowsChanged = previous?.version != next.version
-        let shouldReload = rowsChanged || previous?.wraps != next.wraps
+        let textSizeChanged = previous?.textPointSize != next.textPointSize
+        let shouldReload = rowsChanged || previous?.wraps != next.wraps || textSizeChanged
 
         if shouldReload {
             let anchor = visibleAnchor()
-            reuseMeasurements(from: previous, for: next)
+            if textSizeChanged {
+                measuredHeights.removeAll(keepingCapacity: true)
+            } else {
+                reuseMeasurements(from: previous, for: next)
+            }
             state = next
             xOffset = next.wraps ? 0 : xOffset
             reload(rowsChanged ? next.target : nil, anchor: anchor)
@@ -151,17 +161,18 @@ final class LineTableController: UITableViewController, UIGestureRecognizerDeleg
     }
 
     override func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
-        let font = LineCell.font(in: traitCollection)
+        let font = LineCell.font(pointSize: state?.textPointSize ?? 15, compatibleWith: traitCollection)
         let minimum = ceil(font.lineHeight) + LineCell.verticalPadding * 2
+        let gutter = LineCell.gutterWidth(for: font)
         guard let state, state.wraps, state.rows.indices.contains(indexPath.row),
-              tableView.bounds.width > LineCell.gutterWidth + 32 else { return minimum }
+              tableView.bounds.width > gutter + 32 else { return minimum }
         if let height = measuredHeights[indexPath.row] { return height }
         measuringLabel.font = font
         measuringLabel.numberOfLines = 0
         measuringLabel.lineBreakMode = .byCharWrapping
         measuringLabel.text = LineCell.displayText(state.rows[indexPath.row])
         let height = max(minimum, ceil(measuringLabel.sizeThatFits(CGSize(
-            width: tableView.bounds.width - LineCell.gutterWidth - LineCell.trailingPadding,
+            width: tableView.bounds.width - gutter - LineCell.trailingPadding,
             height: .greatestFiniteMagnitude
         )).height) + LineCell.verticalPadding * 2)
         measuredHeights[indexPath.row] = height
@@ -205,6 +216,14 @@ final class LineTableController: UITableViewController, UIGestureRecognizerDeleg
         otherGestureRecognizer === tableView.panGestureRecognizer
     }
 
+    @objc private func pinchText(_ pinch: UIPinchGestureRecognizer) {
+        guard let state else { return }
+        if pinch.state == .began { pinchStart = state.textPointSize }
+        let next = min(32, max(11, (pinchStart * pinch.scale * 2).rounded() / 2))
+        guard next != state.textPointSize else { return }
+        state.onTextPointSize(next)
+    }
+
     @objc private func panHorizontally(_ pan: UIPanGestureRecognizer) {
         let visibleCells = tableView.visibleCells.compactMap { $0 as? LineCell }
         let maximum = visibleCells.map(\.maximumHorizontalOffset).max() ?? 0
@@ -219,7 +238,7 @@ final class LineTableController: UITableViewController, UIGestureRecognizerDeleg
         guard let state, state.rows.indices.contains(index) else { return }
         cell.configure(
             state.rows[index],
-            font: LineCell.font(in: traitCollection),
+            font: LineCell.font(pointSize: state.textPointSize, compatibleWith: traitCollection),
             wraps: state.wraps,
             highlights: state.highlights[index] ?? [],
             horizontalOffset: state.followsTail && state.tailClipsBeginning && index == state.rows.count - 1
@@ -230,7 +249,6 @@ final class LineTableController: UITableViewController, UIGestureRecognizerDeleg
 
 private final class LineCell: UITableViewCell {
     static let reuseIdentifier = "LineCell"
-    static let gutterWidth: CGFloat = 78
     static let trailingPadding: CGFloat = 12
     static let verticalPadding: CGFloat = 3
     private let numberLabel = UILabel()
@@ -239,6 +257,7 @@ private final class LineCell: UITableViewCell {
     private var horizontalOffset: CGFloat = 0
     private var naturalWidth: CGFloat = 0
     private var wraps = false
+    private var gutterWidth: CGFloat = 78
 
     var maximumHorizontalOffset: CGFloat { max(0, naturalWidth - textClip.bounds.width) }
     var effectiveHorizontalOffset: CGFloat { wraps ? 0 : min(horizontalOffset, maximumHorizontalOffset) }
@@ -261,11 +280,15 @@ private final class LineCell: UITableViewCell {
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
-    static func font(in traits: UITraitCollection) -> UIFont {
+    static func font(pointSize: CGFloat, compatibleWith traits: UITraitCollection) -> UIFont {
         UIFontMetrics(forTextStyle: .body).scaledFont(
-            for: .monospacedSystemFont(ofSize: 15, weight: .regular),
+            for: .monospacedSystemFont(ofSize: pointSize, weight: .regular),
             compatibleWith: traits
         )
+    }
+
+    static func gutterWidth(for font: UIFont) -> CGFloat {
+        max(72, min(128, ceil(font.lineHeight * 4)))
     }
 
     static func displayText(_ row: TextRow) -> String {
@@ -275,6 +298,7 @@ private final class LineCell: UITableViewCell {
     func configure(_ row: TextRow, font: UIFont, wraps: Bool, highlights: [TextHighlight], horizontalOffset: CGFloat) {
         self.wraps = wraps
         self.horizontalOffset = horizontalOffset
+        gutterWidth = Self.gutterWidth(for: font)
         numberLabel.font = font
         numberLabel.text = String(row.lineNumber + 1)
         lineLabel.numberOfLines = wraps ? 0 : 1
@@ -307,10 +331,10 @@ private final class LineCell: UITableViewCell {
         super.layoutSubviews()
         let height = contentView.bounds.height
         let baselineHeight = min(height, ceil(numberLabel.font.lineHeight) + Self.verticalPadding * 2)
-        numberLabel.frame = CGRect(x: 4, y: 0, width: Self.gutterWidth - 14, height: baselineHeight)
+        numberLabel.frame = CGRect(x: 4, y: 0, width: gutterWidth - 14, height: baselineHeight)
         textClip.frame = CGRect(
-            x: Self.gutterWidth, y: Self.verticalPadding,
-            width: max(0, contentView.bounds.width - Self.gutterWidth - Self.trailingPadding),
+            x: gutterWidth, y: Self.verticalPadding,
+            width: max(0, contentView.bounds.width - gutterWidth - Self.trailingPadding),
             height: max(0, height - Self.verticalPadding * 2)
         )
         positionText()

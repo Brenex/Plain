@@ -7,9 +7,11 @@ struct PlainViewer: View {
     @StateObject private var model: ViewerModel
     @AppStorage("viewer.wrapsLines") private var wraps = false
     @AppStorage("viewer.syntaxHighlighting") private var highlightsSyntax = true
+    @AppStorage("viewer.textPointSize") private var textPointSize = 15.0
     @State private var showsJump = false
     @State private var showsSearch = false
     @State private var lineInput = ""
+    @State private var pinchOrigin: Double?
 
     init(document: TextFile) {
         _model = StateObject(wrappedValue: ViewerModel(document: document))
@@ -23,9 +25,11 @@ struct PlainViewer: View {
             followsTail: model.isFollowing,
             tailClipsBeginning: model.tailClipsBeginning,
             wraps: wraps,
+            textPointSize: CGFloat(textPointSize),
             highlights: highlightsSyntax ? model.highlights : [:],
             onEdge: model.approachEdge,
-            onContinuation: model.showContinuation
+            onContinuation: model.showContinuation,
+            onTextPointSize: { textPointSize = Double($0) }
         )
         .accessibilityHidden(model.tailPreview != nil)
         .overlay {
@@ -37,7 +41,7 @@ struct PlainViewer: View {
                         .padding(.horizontal)
                     ScrollView(wraps ? .vertical : [.vertical, .horizontal]) {
                         Text(verbatim: preview)
-                            .font(.system(.body, design: .monospaced))
+                            .font(.system(size: textPointSize, design: .monospaced))
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal)
                             .accessibilityIdentifier("tailPreview")
@@ -47,6 +51,16 @@ struct PlainViewer: View {
                 .padding(.top, 8)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .background(Color(uiColor: .systemBackground))
+                .gesture(
+                        MagnificationGesture()
+                            .onChanged { scale in
+                                if pinchOrigin == nil { pinchOrigin = textPointSize }
+                                let next = min(32, max(11, (pinchOrigin ?? textPointSize) * scale))
+                                let rounded = (next * 2).rounded() / 2
+                                if rounded != textPointSize { textPointSize = rounded }
+                            }
+                            .onEnded { _ in pinchOrigin = nil }
+                    )
             } else if model.rows.isEmpty {
                 if model.snapshot?.isComplete == true, model.snapshot?.byteCount == 0 {
                     ContentUnavailableView("Empty file", systemImage: "doc")
@@ -146,6 +160,14 @@ struct PlainViewer: View {
                 Menu {
                     Toggle("Wrap Lines", isOn: $wraps)
                     Toggle("Syntax Highlighting", isOn: $highlightsSyntax)
+                    Button("Smaller Text", systemImage: "textformat.size.smaller") {
+                        textPointSize = max(11, textPointSize - 2)
+                    }
+                    .accessibilityIdentifier("smallerText")
+                    Button("Larger Text", systemImage: "textformat.size.larger") {
+                        textPointSize = min(32, textPointSize + 2)
+                    }
+                    .accessibilityIdentifier("largerText")
                     Picker("Encoding", selection: Binding(get: { model.encoding }, set: { model.selectEncoding($0) })) {
                         Text("UTF-8").tag(TextEncoding.utf8)
                         Text("Windows-1252").tag(TextEncoding.windows1252)
