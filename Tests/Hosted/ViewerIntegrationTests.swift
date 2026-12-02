@@ -1,0 +1,82 @@
+#if DEBUG
+import CryptoKit
+import PlainCore
+import SwiftUI
+import UIKit
+import XCTest
+@testable import Plain
+
+final class ViewerIntegrationTests: XCTestCase {
+    @MainActor
+    func testSharePublishesACopyThatTheViewerCanRender() async throws {
+        let name = "ui-\(UUID().uuidString).log"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        let source = Data("INFO ready\r\nWARN café\n".utf8)
+        try source.write(to: url, options: .withoutOverwriting)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let item = try await Task.detached(priority: .utility) {
+            try ShareInbox.enqueue(file: url, suggestedName: name, transfer: ShareInbox.Transfer())
+            return try XCTUnwrap(ShareInbox.pending().first { $0.url.lastPathComponent == name })
+        }.value
+        defer { try? ShareInbox.remove(item) }
+        try Data("source changed".utf8).write(to: url)
+        XCTAssertEqual(try Data(contentsOf: item.url), source)
+
+        let file = try await TextFile.open(url: item.url, validateFileType: true)
+        // A standalone UIKit host has no SwiftUI App scene to supply scenePhase.
+        let controller = UIHostingController(rootView: PlainViewer(document: file).environment(\.scenePhase, .active))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = controller
+        window.isHidden = false
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let deadline = ContinuousClock.now + .seconds(8)
+        while ContinuousClock.now < deadline {
+            controller.view.layoutIfNeeded()
+            if let table = table(in: controller.view), table.numberOfRows(inSection: 0) == 2,
+               let cell = table.cellForRow(at: IndexPath(row: 1, section: 0)) {
+                XCTAssertEqual(cell.accessibilityIdentifier, "fileLine-2")
+                XCTAssertEqual(cell.accessibilityValue, "WARN café")
+                return
+            }
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        XCTFail("Two visible numbered log lines did not render")
+    }
+
+    func testMultiGiBInboxCopyPreservesEveryByte() throws {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let source = docs.appendingPathComponent("PlainPerformanceFixtures/steady-4gib.log")
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: source.path),
+                          "Install the physical 4 GiB fixture before exercising the share copy")
+        let name = "transfer-\(UUID().uuidString).log"
+        try ShareInbox.enqueue(file: source, suggestedName: name, transfer: ShareInbox.Transfer())
+        let item = try XCTUnwrap(ShareInbox.pending().first { $0.url.lastPathComponent == name })
+        defer { try? ShareInbox.remove(item) }
+        let values = try item.url.resourceValues(forKeys: [.fileSizeKey])
+        XCTAssertEqual(values.fileSize, 4 * 1024 * 1024 * 1024)
+        XCTAssertEqual(try digest(source), try digest(item.url))
+    }
+
+    private func digest(_ url: URL) throws -> SHA256.Digest {
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        var hash = SHA256()
+        while try autoreleasepool(invoking: {
+            guard let block = try file.read(upToCount: 256 * 1024), !block.isEmpty else { return false }
+            hash.update(data: block)
+            return true
+        }) { }
+        return hash.finalize()
+    }
+
+    @MainActor
+    private func table(in view: UIView) -> UITableView? {
+        if let table = view as? UITableView { return table }
+        for subview in view.subviews {
+            if let table = table(in: subview) { return table }
+        }
+        return nil
+    }
+}
+#endif
