@@ -79,23 +79,27 @@ private struct LibraryView: View {
                             }
                             .accessibilityIdentifier("recentFile")
                             .swipeActions {
-                                Button("Remove", role: .destructive) {
-                                    RecentFiles.remove(id: item.id)
-                                    recents = RecentFiles.current()
+                                if let inboxID = item.inboxID,
+                                   let sharedItem = inbox.first(where: { $0.id == inboxID }) {
+                                    Button("Delete", role: .destructive) { deletion = sharedItem }
+                                } else {
+                                    Button("Remove", role: .destructive) {
+                                        RecentFiles.remove(id: item.id)
+                                        recents = RecentFiles.current()
+                                    }
                                 }
                             }
                         }
                     }
-                    Section("Shared files") {
-                        if inbox.isEmpty {
-                            Text("Files you share to Plain appear here.").foregroundStyle(.secondary)
-                        }
-                        ForEach(inbox, id: \.id) { item in
-                            Button { open(item.url, inboxID: item.id) } label: {
-                                Label(item.url.lastPathComponent, systemImage: "doc.text")
-                            }
-                            .swipeActions {
-                                Button("Delete", role: .destructive) { deletion = item }
+                    if !unlistedInbox.isEmpty {
+                        Section("Shared files") {
+                            ForEach(unlistedInbox, id: \.id) { item in
+                                Button { open(item.url, inboxID: item.id) } label: {
+                                    Label(item.url.lastPathComponent, systemImage: "doc.text")
+                                }
+                                .swipeActions {
+                                    Button("Delete", role: .destructive) { deletion = item }
+                                }
                             }
                         }
                     }
@@ -179,6 +183,11 @@ private struct LibraryView: View {
         }
     }
 
+    private var unlistedInbox: [ShareInbox.Item] {
+        let listed = Set(recents.compactMap(\.inboxID))
+        return inbox.filter { !listed.contains($0.id) }
+    }
+
     private func open(_ url: URL, inboxID: UUID? = nil) {
         if let inboxID, openingInboxID == inboxID, opening != nil { return }
         close()
@@ -189,20 +198,39 @@ private struct LibraryView: View {
         let bookmark = inboxID == nil ? securityScopedBookmark(for: url) : nil
         os_signpost(.event, log: logger, name: "OpenRequested")
         openTask = Task {
+            await performOpen(request: request, url: url, title: title, inboxID: inboxID, bookmark: bookmark)
+        }
+    }
+
+    private func openRecent(_ entry: RecentFiles.Entry) {
+        if let inboxID = entry.inboxID, openingInboxID == inboxID, opening != nil { return }
+        close()
+        let request = UUID()
+        opening = request
+        openingInboxID = entry.inboxID
+        os_signpost(.event, log: logger, name: "OpenRequested")
+        openTask = Task {
             do {
-                let file = try await TextFile.open(url: url, validateFileType: true)
+                let url = try await Task.detached(priority: .utility) {
+                    try RecentFiles.resolve(entry)
+                }.value
                 try Task.checkCancellation()
                 guard opening == request else { return }
-                document = OpenDocument(title: title, file: file, inboxID: inboxID)
-                if let inboxID {
-                    RecentFiles.rememberInbox(id: inboxID, title: title)
-                } else if let bookmark {
-                    RecentFiles.rememberFile(path: url.path, title: title, bookmark: bookmark)
-                }
-                recents = RecentFiles.current()
+                let bookmark = entry.inboxID == nil ? (securityScopedBookmark(for: url) ?? entry.bookmark) : nil
+                await performOpen(
+                    request: request, url: url, title: url.lastPathComponent,
+                    inboxID: entry.inboxID, bookmark: bookmark
+                )
             } catch is CancellationError {
             } catch {
-                if opening == request { failure = Failure(message: error.localizedDescription) }
+                guard opening == request else { return }
+                if isMissingFileError(error) {
+                    RecentFiles.remove(id: entry.id)
+                    recents = RecentFiles.current()
+                    failure = Failure(message: "That recent file is no longer available.")
+                } else {
+                    failure = Failure(message: error.localizedDescription)
+                }
             }
             if opening == request {
                 opening = nil
@@ -212,19 +240,42 @@ private struct LibraryView: View {
         }
     }
 
-    private func openRecent(_ entry: RecentFiles.Entry) {
-        Task {
-            do {
-                let url = try await Task.detached(priority: .utility) {
-                    try RecentFiles.resolve(entry)
-                }.value
-                open(url, inboxID: entry.inboxID)
-            } catch {
-                RecentFiles.remove(id: entry.id)
-                recents = RecentFiles.current()
-                failure = Failure(message: "That recent file is no longer available.")
+    private func performOpen(request: UUID, url: URL, title: String, inboxID: UUID?, bookmark: Data?) async {
+        do {
+            let file = try await TextFile.open(url: url, validateFileType: true)
+            try Task.checkCancellation()
+            guard opening == request else { return }
+            document = OpenDocument(title: title, file: file, inboxID: inboxID)
+            if let inboxID {
+                RecentFiles.rememberInbox(id: inboxID, title: title)
+            } else if let bookmark {
+                RecentFiles.rememberFile(path: url.path, title: title, bookmark: bookmark)
             }
+            recents = RecentFiles.current()
+        } catch is CancellationError {
+        } catch {
+            if opening == request { failure = Failure(message: error.localizedDescription) }
         }
+        if opening == request {
+            opening = nil
+            openTask = nil
+            openingInboxID = nil
+        }
+    }
+
+    private func isMissingFileError(_ error: Error) -> Bool {
+        let failure = error as NSError
+        if failure.domain == NSCocoaErrorDomain,
+           failure.code == NSFileNoSuchFileError || failure.code == NSFileReadNoSuchFileError {
+            return true
+        }
+        if failure.domain == NSPOSIXErrorDomain, failure.code == Int(ENOENT) {
+            return true
+        }
+        if let underlying = failure.userInfo[NSUnderlyingErrorKey] as? NSError, underlying !== failure {
+            return isMissingFileError(underlying)
+        }
+        return false
     }
 
     private func applyInbox(_ items: [ShareInbox.Item]) {
@@ -285,7 +336,7 @@ private struct PrivacyView: View {
                 Text("When you open a file from Files, its provider controls storage and may download a copy to your device. Closing the viewer releases Plain’s access for that session.")
             }
             Section("Shared copies and preferences") {
-                Text("Sharing a file to Plain saves a local copy and opens it. Swipe left on the copy in Shared files and choose Delete to remove it. Recently opened files and display preferences stay on this device.")
+                Text("Sharing a file to Plain saves a local copy and opens it. Swipe left on a shared copy in Recent or Shared files and choose Delete to remove the saved file. Recently opened files and display preferences stay on this device.")
             }
             if let publishedPolicy {
                 Link("Published privacy policy", destination: publishedPolicy)

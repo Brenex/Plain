@@ -17,6 +17,7 @@ enum ShareInbox {
     enum ImportError: LocalizedError {
         case missingContainer
         case unsupportedFile
+        case unsupportedUnicodeEncoding
         case fileChanged
         case storageFull
 
@@ -26,6 +27,8 @@ enum ShareInbox {
                 return "Plain’s shared inbox is unavailable."
             case .unsupportedFile:
                 return "Choose a supported plain-text file."
+            case .unsupportedUnicodeEncoding:
+                return "Convert UTF-16 or UTF-32 text to UTF-8 before opening it."
             case .fileChanged:
                 return "The file changed while saving. Try sharing it again."
             case .storageFull:
@@ -237,11 +240,26 @@ enum ShareInbox {
     }
 
     private static func safeName(_ suggestedName: String?, fallback: String) -> String {
-        for name in [suggestedName, fallback].compactMap({ $0 }) {
-            guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains("\\"),
-                  name.utf8.count <= 255, name.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) })
+        let fallbackExtension = URL(fileURLWithPath: fallback).pathExtension
+        let candidates: [(name: String, preserveExtension: Bool)] = [
+            suggestedName.map { ($0, true) },
+            (fallback, false)
+        ].compactMap { $0 }
+
+        for (raw, preserveExtension) in candidates {
+            var candidate = raw
+            if preserveExtension,
+               URL(fileURLWithPath: candidate).pathExtension.isEmpty,
+               !fallbackExtension.isEmpty,
+               (candidate + "." + fallbackExtension).utf8.count <= 255 {
+                candidate += ".\(fallbackExtension)"
+            }
+            guard !candidate.isEmpty, candidate != ".", candidate != "..",
+                  !candidate.contains("/"), !candidate.contains("\\"),
+                  candidate.utf8.count <= 255,
+                  candidate.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) })
             else { continue }
-            return name
+            return candidate
         }
         return "Shared File"
     }
@@ -278,6 +296,8 @@ enum ShareInbox {
         )
 
         var checkFirstChunk = sniffForText
+        var leadingPrefix = Data()
+        var checkedBOM = false
         var remaining = info.st_size
         while remaining > 0 {
             try transfer.checkCancellation()
@@ -285,6 +305,16 @@ enum ShareInbox {
                 let request = Int(min(remaining, 64 * 1_024))
                 guard let data = try input.read(upToCount: request), !data.isEmpty else {
                     throw ImportError.fileChanged
+                }
+                if !checkedBOM {
+                    leadingPrefix.append(contentsOf: data.prefix(4 - leadingPrefix.count))
+                    if leadingPrefix.starts(with: [0xFF, 0xFE]) || leadingPrefix.starts(with: [0xFE, 0xFF])
+                        || leadingPrefix.starts(with: [0x00, 0x00, 0xFE, 0xFF]) {
+                        throw ImportError.unsupportedUnicodeEncoding
+                    }
+                    if leadingPrefix.count >= 4 || Int64(data.count) >= remaining {
+                        checkedBOM = true
+                    }
                 }
                 if checkFirstChunk {
                     guard !data.contains(0) else { throw ImportError.unsupportedFile }

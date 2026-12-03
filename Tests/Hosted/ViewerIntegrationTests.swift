@@ -103,6 +103,54 @@ final class ViewerIntegrationTests: XCTestCase {
         XCTAssertEqual(RecentFiles.current().map(\.inboxID), [older])
     }
 
+    func testShareRejectsUTF16BOMAndPreservesSourceSuffixWhenSuggestedNameOmitsIt() throws {
+        let utf16 = FileManager.default.temporaryDirectory.appendingPathComponent("bad-\(UUID().uuidString).txt")
+        try Data([0xFF, 0xFE, 0x41, 0x00]).write(to: utf16, options: .withoutOverwriting)
+        defer { try? FileManager.default.removeItem(at: utf16) }
+        XCTAssertThrowsError(
+            try ShareInbox.enqueue(file: utf16, suggestedName: utf16.lastPathComponent, transfer: ShareInbox.Transfer())
+        ) { error in
+            guard case ShareInbox.ImportError.unsupportedUnicodeEncoding = error else {
+                return XCTFail("Unexpected error: \(error)")
+            }
+        }
+
+        let json = FileManager.default.temporaryDirectory.appendingPathComponent("payload-\(UUID().uuidString).json")
+        try Data("{}".utf8).write(to: json, options: .withoutOverwriting)
+        defer { try? FileManager.default.removeItem(at: json) }
+        XCTAssertThrowsError(
+            try ShareInbox.enqueue(file: json, suggestedName: "payload", transfer: ShareInbox.Transfer())
+        ) { error in
+            guard case ShareInbox.ImportError.unsupportedFile = error else {
+                return XCTFail("Unexpected error: \(error)")
+            }
+        }
+    }
+
+    func testRecentFilesResolvesFileBookmarkAndHandlesConcurrentAccess() async throws {
+        let snapshot = RecentFiles.current()
+        defer { RecentFiles.replace(snapshot) }
+        RecentFiles.replace([])
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("recent-\(UUID().uuidString).txt")
+        try Data("hello\n".utf8).write(to: url, options: .withoutOverwriting)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let bookmark = try url.bookmarkData(options: .minimalBookmark)
+        RecentFiles.rememberFile(path: url.path, title: url.lastPathComponent, bookmark: bookmark)
+        let entry = try XCTUnwrap(RecentFiles.current().first)
+        let resolved = try RecentFiles.resolve(entry)
+        XCTAssertEqual(resolved.standardizedFileURL, url.standardizedFileURL)
+
+        await withTaskGroup(of: Void.self) { group in
+            for i in 0..<20 {
+                group.addTask {
+                    RecentFiles.rememberInbox(id: UUID(), title: "item-\(i).log")
+                    _ = RecentFiles.current()
+                }
+            }
+        }
+        XCTAssertEqual(RecentFiles.current().count, 12)
+    }
+
     @MainActor
     private func table(in view: UIView) -> UITableView? {
         if let table = view as? UITableView { return table }

@@ -251,15 +251,25 @@ public actor TextFile {
             try file.checkVersion()
             let line = state.lineCount - 1
             let bounds = try lineBounds(line)
-            var start = max(bounds.lowerBound, bounds.upperBound - Int64(Self.rowBytes))
+            let contentEnd = try Self.contentEnd(in: file, bounds: bounds)
+            var start = max(bounds.lowerBound, contentEnd - Int64(Self.rowBytes))
             if encoding == .utf8, start > bounds.lowerBound {
-                let prefix = try file.read(at: start, count: Int(min(3, bounds.upperBound - start)))
+                let prefix = try file.read(at: start, count: Int(min(3, contentEnd - start)))
                 start += Int64(prefix.prefix(while: { $0 & 0xC0 == 0x80 }).count)
             }
             let row = try makeRow(line: line, start: start, end: bounds.upperBound)
             try file.checkVersion()
             return row
         }
+    }
+
+    private static func contentEnd(in file: SourceFile, bounds: Range<Int64>) throws -> Int64 {
+        let tailLength = Int(min(2, bounds.upperBound - bounds.lowerBound))
+        guard tailLength > 0 else { return bounds.upperBound }
+        let trailer = try file.read(at: bounds.upperBound - Int64(tailLength), count: tailLength)
+        guard trailer.last == 10 else { return bounds.upperBound }
+        let terminatorBytes: Int64 = trailer.dropLast().last == 13 ? 2 : 1
+        return bounds.upperBound - terminatorBytes
     }
 
     public func tailPreview(maxBytes: Int = 16 * 1024) throws -> String {

@@ -37,7 +37,19 @@ final class LineTableController: UITableViewController, UIGestureRecognizerDeleg
     private var measuredHeights: [Int: CGFloat] = [:]
     private var measuredWidth: CGFloat = 0
     private var pinchStart: CGFloat = 15
+    private var currentPointSize: CGFloat = 15
+    private var liveTextPointSize: CGFloat?
     private let measuringLabel = UILabel()
+
+    private var activePointSize: CGFloat {
+        liveTextPointSize ?? state?.textPointSize ?? 15
+    }
+
+    private var contentWidth: CGFloat {
+        tableView.insetsContentViewsToSafeArea
+            ? max(0, tableView.bounds.width - tableView.safeAreaInsets.left - tableView.safeAreaInsets.right)
+            : tableView.bounds.width
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -62,7 +74,7 @@ final class LineTableController: UITableViewController, UIGestureRecognizerDeleg
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        let width = tableView.bounds.width
+        let width = contentWidth
         guard width != measuredWidth else { return }
         measuredWidth = width
         if state?.wraps == true { reloadKeepingPosition() }
@@ -72,12 +84,13 @@ final class LineTableController: UITableViewController, UIGestureRecognizerDeleg
         loadViewIfNeeded()
         let previous = state
         let rowsChanged = previous?.version != next.version
-        let textSizeChanged = previous?.textPointSize != next.textPointSize
+        let textSizeChanged = liveTextPointSize == nil && currentPointSize != next.textPointSize
         let shouldReload = rowsChanged || previous?.wraps != next.wraps || textSizeChanged
 
         if shouldReload {
             let anchor = visibleAnchor()
             if textSizeChanged {
+                currentPointSize = next.textPointSize
                 measuredHeights.removeAll(keepingCapacity: true)
             } else {
                 reuseMeasurements(from: previous, for: next)
@@ -161,18 +174,19 @@ final class LineTableController: UITableViewController, UIGestureRecognizerDeleg
     }
 
     override func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
-        let font = LineCell.font(pointSize: state?.textPointSize ?? 15, compatibleWith: traitCollection)
+        let font = LineCell.font(pointSize: activePointSize, compatibleWith: traitCollection)
         let minimum = ceil(font.lineHeight) + LineCell.verticalPadding * 2
         let gutter = LineCell.gutterWidth(for: font)
+        let availableWidth = contentWidth
         guard let state, state.wraps, state.rows.indices.contains(indexPath.row),
-              tableView.bounds.width > gutter + 32 else { return minimum }
+              availableWidth > gutter + 32 else { return minimum }
         if let height = measuredHeights[indexPath.row] { return height }
         measuringLabel.font = font
         measuringLabel.numberOfLines = 0
         measuringLabel.lineBreakMode = .byCharWrapping
         measuringLabel.text = LineCell.displayText(state.rows[indexPath.row])
         let height = max(minimum, ceil(measuringLabel.sizeThatFits(CGSize(
-            width: tableView.bounds.width - gutter - LineCell.trailingPadding,
+            width: availableWidth - gutter - LineCell.trailingPadding,
             height: .greatestFiniteMagnitude
         )).height) + LineCell.verticalPadding * 2)
         measuredHeights[indexPath.row] = height
@@ -218,10 +232,30 @@ final class LineTableController: UITableViewController, UIGestureRecognizerDeleg
 
     @objc private func pinchText(_ pinch: UIPinchGestureRecognizer) {
         guard let state else { return }
-        if pinch.state == .began { pinchStart = state.textPointSize }
-        let next = min(32, max(11, (pinchStart * pinch.scale * 2).rounded() / 2))
-        guard next != state.textPointSize else { return }
-        state.onTextPointSize(next)
+        switch pinch.state {
+        case .began:
+            pinchStart = activePointSize
+        case .changed:
+            let next = min(32, max(11, (pinchStart * pinch.scale * 2).rounded() / 2))
+            guard next != activePointSize else { return }
+            liveTextPointSize = next
+            reloadKeepingPosition()
+        case .ended:
+            let finalSize = min(32, max(11, (pinchStart * pinch.scale * 2).rounded() / 2))
+            liveTextPointSize = nil
+            let changed = currentPointSize != finalSize
+            currentPointSize = finalSize
+            if changed { reloadKeepingPosition() }
+            if finalSize != state.textPointSize { state.onTextPointSize(finalSize) }
+        case .cancelled, .failed:
+            let baseline = state.textPointSize
+            let changed = currentPointSize != baseline || liveTextPointSize != nil
+            liveTextPointSize = nil
+            currentPointSize = baseline
+            if changed { reloadKeepingPosition() }
+        default:
+            break
+        }
     }
 
     @objc private func panHorizontally(_ pan: UIPanGestureRecognizer) {
@@ -238,7 +272,7 @@ final class LineTableController: UITableViewController, UIGestureRecognizerDeleg
         guard let state, state.rows.indices.contains(index) else { return }
         cell.configure(
             state.rows[index],
-            font: LineCell.font(pointSize: state.textPointSize, compatibleWith: traitCollection),
+            font: LineCell.font(pointSize: activePointSize, compatibleWith: traitCollection),
             wraps: state.wraps,
             highlights: state.highlights[index] ?? [],
             horizontalOffset: state.followsTail && state.tailClipsBeginning && index == state.rows.count - 1

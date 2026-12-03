@@ -52,15 +52,16 @@ struct PlainViewer: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .background(Color(uiColor: .systemBackground))
                 .gesture(
-                        MagnificationGesture()
-                            .onChanged { scale in
-                                if pinchOrigin == nil { pinchOrigin = textPointSize }
-                                let next = min(32, max(11, (pinchOrigin ?? textPointSize) * scale))
-                                let rounded = (next * 2).rounded() / 2
-                                if rounded != textPointSize { textPointSize = rounded }
-                            }
-                            .onEnded { _ in pinchOrigin = nil }
-                    )
+                    MagnifyGesture()
+                        .onChanged { value in
+                            if pinchOrigin == nil { pinchOrigin = textPointSize }
+                            let next = min(32, max(11, (pinchOrigin ?? textPointSize) * value.magnification))
+                            let rounded = (next * 2).rounded() / 2
+                            if rounded != textPointSize { textPointSize = rounded }
+                        }
+                        .onEnded { _ in pinchOrigin = nil }
+                )
+                .onDisappear { pinchOrigin = nil }
             } else if model.rows.isEmpty {
                 if model.snapshot?.isComplete == true, model.snapshot?.byteCount == 0 {
                     ContentUnavailableView("Empty file", systemImage: "doc")
@@ -308,6 +309,7 @@ private final class ViewerModel: ObservableObject {
     private var searchID: UUID?
     private var searchRevision: Int64?
     private var requestedEncoding: TextEncoding?
+    private var idleTask: Task<Void, Never>?
 
     init(document: TextFile) {
         self.document = document
@@ -342,19 +344,16 @@ private final class ViewerModel: ObservableObject {
                     reloadRequested = false
                     try Task.checkCancellation()
                 }
-                if reconciledRevision != current.revision || manualReload {
-                    try await reloadWindow(for: current)
-                }
-
                 if let requestedEncoding {
                     self.requestedEncoding = nil
                     current = await document.selectEncoding(requestedEncoding)
                     try Task.checkCancellation()
                     encoding = current.encoding
-                    try await reloadWindow(for: current)
                 }
 
-                if !current.isComplete {
+                let revisionChanged = reconciledRevision != current.revision || manualReload
+                // Index small live appends before updating the window so numbered tail follow does not flash tailPreview.
+                if !revisionChanged || (isFollowing && !rows.isEmpty && !manualReload), !current.isComplete {
                     current = try await document.index(maxBytes: rows.isEmpty ? 16 * 1024 : 256 * 1024)
                     try Task.checkCancellation()
                     if rows.isEmpty || snapshot?.revision != current.revision
@@ -363,6 +362,10 @@ private final class ViewerModel: ObservableObject {
                         snapshot = current
                         publishedAt = clock.now
                     }
+                }
+
+                if reconciledRevision != current.revision || manualReload {
+                    try await reloadWindow(for: current)
                 }
 
                 if let pendingJump, pendingJump < current.lineCount {
@@ -400,7 +403,7 @@ private final class ViewerModel: ObservableObject {
                 retryDelay = .milliseconds(100)
                 if refresh, fileIssue != nil { fileIssue = nil }
                 if current.isComplete {
-                    try await Task.sleep(for: .milliseconds(250))
+                    try await idleSleep(.milliseconds(250))
                 } else {
                     await Task.yield()
                 }
@@ -507,15 +510,35 @@ private final class ViewerModel: ObservableObject {
                 targetLine: snapshot.lineCount - 1
             )
         }
+        wakeRunLoop()
     }
 
     func reload() {
         reloadRequested = true
+        wakeRunLoop()
     }
 
     func selectEncoding(_ encoding: TextEncoding) {
         guard encoding != self.encoding else { return }
         requestedEncoding = encoding
+        wakeRunLoop()
+    }
+
+    private func wakeRunLoop() {
+        idleTask?.cancel()
+        idleTask = nil
+    }
+
+    private func idleSleep(_ duration: Duration) async throws {
+        let sleep = Task<Void, Never> { _ = try? await Task.sleep(for: duration) }
+        idleTask = sleep
+        await withTaskCancellationHandler {
+            await sleep.value
+        } onCancel: {
+            sleep.cancel()
+        }
+        idleTask = nil
+        try Task.checkCancellation()
     }
 
     func cancelNavigation() {

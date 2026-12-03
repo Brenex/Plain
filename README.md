@@ -2,7 +2,7 @@
 
 Plain is a read-only iPhone and iPad viewer for text and log files. Open `Plain.xcodeproj`, choose the **Plain** scheme and an iOS 17 or later destination, and run. The project includes the app, an embedded Share extension, a local Swift package, and hosted XCTest cases. It has no external package dependencies.
 
-**Open from Files** reads the selected document in place. **Share → Plain → Save File** keeps a copy under **Shared files**. Open the original through Files to follow a writer. Select **Follow Tail** to track appended text, **Jump to Line** for a one-based line number, or **Viewer Options** to change wrapping, highlighting, or encoding.
+**Open from Files** reads the selected document in place. **Share → Plain** saves a local copy, attempts to open Plain directly (falling back to a manual open prompt), and records opened items under **Recent** (with older unpinned shared copies remaining removable under **Shared files**). Open the original through Files to follow a writer. Select **Follow Tail** to track appended text, **Jump to Line** for a one-based line number, or **Viewer Options** (or pinch) to change wrapping, highlighting, text size, or encoding.
 
 ## Engineering contracts
 

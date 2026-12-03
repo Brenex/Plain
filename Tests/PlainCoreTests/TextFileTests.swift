@@ -169,4 +169,22 @@ final class TextFileTests: XCTestCase {
         XCTAssertEqual(end.first?.byteOffset, Int64(offset + 1))
         XCTAssertEqual(end.first?.text, "AFTER")
     }
+
+    func testTailRowPreserves4096ByteLineWithCRLF() async throws {
+        let exact = String(repeating: "a", count: 4096)
+        let exactFile = try await TextFile.open(url: fixture(Data((exact + "\r\n").utf8)))
+        let exactResult = try await exactFile.tailRow()
+        let exactTail = try XCTUnwrap(exactResult)
+        XCTAssertEqual(exactTail.byteOffset, 0)
+        XCTAssertEqual(exactTail.text, exact)
+        XCTAssertNil(exactTail.nextByteOffset)
+
+        let over = "z" + exact
+        let overFile = try await TextFile.open(url: fixture(Data((over + "\r\n").utf8)))
+        let overResult = try await overFile.tailRow()
+        let overTail = try XCTUnwrap(overResult)
+        XCTAssertEqual(overTail.byteOffset, 1)
+        XCTAssertEqual(overTail.text, exact)
+        XCTAssertNil(overTail.nextByteOffset)
+    }
 }
