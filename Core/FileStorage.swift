@@ -1,4 +1,8 @@
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Foundation
 
 struct FileVersion: Equatable, Sendable {
@@ -16,12 +20,35 @@ struct FileVersion: Equatable, Sendable {
         guard (info.st_mode & S_IFMT) == S_IFREG else { throw TextFileError.regularFileRequired }
         device = info.st_dev
         inode = info.st_ino
-        size = info.st_size
+        size = Int64(info.st_size)
+        #if os(Linux)
+        modifiedSeconds = info.st_mtim.tv_sec
+        modifiedNanoseconds = info.st_mtim.tv_nsec
+        changedSeconds = info.st_ctim.tv_sec
+        changedNanoseconds = info.st_ctim.tv_nsec
+        #else
         modifiedSeconds = info.st_mtimespec.tv_sec
         modifiedNanoseconds = info.st_mtimespec.tv_nsec
         changedSeconds = info.st_ctimespec.tv_sec
         changedNanoseconds = info.st_ctimespec.tv_nsec
+        #endif
     }
+}
+
+private func openFile(_ path: UnsafePointer<CChar>, _ flags: Int32) -> Int32 {
+    #if canImport(Darwin)
+    Darwin.open(path, flags)
+    #else
+    Glibc.open(path, flags)
+    #endif
+}
+
+private func closeFile(_ descriptor: Int32) -> Int32 {
+    #if canImport(Darwin)
+    Darwin.close(descriptor)
+    #else
+    Glibc.close(descriptor)
+    #endif
 }
 
 func systemError(_ operation: String) -> TextFileError {
@@ -37,11 +64,17 @@ final class ScopedSource: @unchecked Sendable {
     init(_ url: URL, validateFileType: Bool) {
         self.validateFileType = validateFileType
         self.url = url
+        #if os(macOS) || os(iOS) || os(visionOS) || os(tvOS) || os(watchOS)
         hasScope = url.startAccessingSecurityScopedResource()
+        #else
+        hasScope = false
+        #endif
     }
 
     deinit {
+        #if os(macOS) || os(iOS) || os(visionOS) || os(tvOS) || os(watchOS)
         if hasScope { url.stopAccessingSecurityScopedResource() }
+        #endif
     }
 
     func coordinate<Value>(_ body: (URL) throws -> Value) throws -> Value {
@@ -72,7 +105,7 @@ final class ScopedSource: @unchecked Sendable {
         try coordinate { url in
             let descriptor = try url.withUnsafeFileSystemRepresentation { path in
                 guard let path else { throw TextFileError.regularFileRequired }
-                let descriptor = Darwin.open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK)
+                let descriptor = openFile(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK)
                 guard descriptor >= 0 else { throw systemError("open") }
                 return Descriptor(descriptor)
             }
@@ -149,7 +182,7 @@ final class Descriptor: Sendable {
         self.value = value
     }
 
-    deinit { Darwin.close(value) }
+    deinit { _ = closeFile(value) }
 
     func read(at offset: Int64, count: Int) throws -> Data {
         var bytes = Data(count: count)
@@ -157,7 +190,7 @@ final class Descriptor: Sendable {
             guard let base = buffer.baseAddress else { return }
             var done = 0
             while done < count {
-                let result = pread(value, base.advanced(by: done), count - done, offset + Int64(done))
+                let result = pread(value, base.advanced(by: done), count - done, off_t(offset + Int64(done)))
                 if result < 0, errno == EINTR { continue }
                 guard result >= 0 else { throw systemError("pread") }
                 guard result != 0 else { throw TextFileError.fileChanged }
@@ -171,7 +204,7 @@ final class Descriptor: Sendable {
         guard let base = bytes.baseAddress else { return }
         var done = 0
         while done < bytes.count {
-            let result = pwrite(value, base.advanced(by: done), bytes.count - done, offset + Int64(done))
+            let result = pwrite(value, base.advanced(by: done), bytes.count - done, off_t(offset + Int64(done)))
             if result < 0, errno == EINTR { continue }
             guard result > 0 else {
                 if result == 0 { throw TextFileError.system(operation: "pwrite", code: EIO) }
